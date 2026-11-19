@@ -9,19 +9,21 @@ description: >
   requires a signed SSH certificate (24 h, MyCSC or the certificate-helper-tool
   csc_cert.py); manage data on home/projappl/scratch/dataset disk areas or local
   NVMe ($TMPDIR); compile or install software (modules, x86 vs ARM, containers,
-  Tykky);
-  migrate from Puhti/Mahti; use the web interface (www.roihu.csc.fi) or Allas;
-  or asks about Roihu concepts (billing units, quotas, Lustre, login-node
-  policy, HPC etiquette). Generates job scripts, runs read-only inspection, and
-  submits jobs only with cost disclosure; does NOT delete data or cancel/modify
-  existing jobs — it writes reviewable scripts for those.
+  Tykky); use the web interface (www.roihu.csc.fi), FirecREST API or Allas;
+  run AI agents on Roihu (roihu-agent-env); or asks about Roihu concepts
+  (billing units, quotas, Lustre, login-node and AI agent policy). Generates
+  job scripts, runs read-only inspection, and submits jobs only with cost
+  disclosure; does NOT delete data or cancel/modify existing jobs — it writes
+  reviewable scripts for those.
 ---
 
 # CSC Roihu (national supercomputer)
 
-Roihu is CSC's national supercomputer (generally available since June 2026),
-replacing **Puhti and Mahti** (compute shut down July/August 2026, storage
-mid-October 2026). It has two halves with **different CPU architectures**:
+Roihu is CSC's national supercomputer (generally available since June 2026).
+Its predecessors **Puhti and Mahti were retired on 15 October 2026** and are
+no longer reachable: never suggest `puhti.csc.fi`/`mahti.csc.fi` as a source,
+target, or place to run anything. Roihu has two halves with **different CPU
+architectures**:
 
 - **Roihu-CPU** — login `roihu-cpu.csc.fi` — 486 nodes, 2×192-core AMD Turin
   9965 (x86, Zen 5, AVX-512) each, 768/1536 GiB; plus 4 hugemem (6 TiB) and
@@ -41,9 +43,13 @@ cloud VMs `csc-pouta`; for containers-as-a-service `csc-rahti`.
 1. **Never mix the two architectures.** Binaries, Python environments, and
    containers built on one side do not run on the other. Compile for CPU
    nodes on `roihu-cpu.csc.fi`, for GPU nodes on `roihu-gpu.csc.fi`, and
-   **submit each job from the matching login node** — the scheduler will
-   accept a cross-submission but the job may fail unpredictably. The file
-   system is shared between both sides.
+   **submit each job from the matching login node**: Slurm copies the
+   submitting environment (`PATH`, modules) into the job, so a naive
+   cross-submission silently picks up wrong-architecture software. When a
+   workflow genuinely must cross (e.g. a CPU job launching a GPU job), use
+   CSC's recipe in `code-patterns.md` (restricted `--export` + login shell);
+   `sinteractive -g` on `roihu-cpu` handles this itself. The file system is
+   shared between both sides.
 
 2. **SSH requires a signed certificate — keys alone are not enough.** Users
    sign their MyCSC-registered public key to get an SSH certificate valid
@@ -88,13 +94,26 @@ cloud VMs `csc-pouta`; for containers-as-a-service `csc-rahti`.
    job (`test` partition for smoke tests, 15 min high priority) or an
    interactive session (`sinteractive`), and don't poll `squeue`/`sacct` in
    loops while waiting. CSC's strong preference is that **development happens
-   on your own machine and HPC is for running code**: agents/IDEs on Roihu
-   are not banned, but the supported pattern is edit-and-test locally (or in
-   the web-interface VS Code/Jupyter apps), sync to Roihu, and submit.
+   on your own machine and HPC is for running code**: edit-and-test locally
+   (or in the web-interface VS Code/Jupyter apps), sync to Roihu, and submit.
    Remote-VS-Code-style computation on login nodes is explicitly unsupported
    by CSC.
 
-5. **Respect the file systems.** Lustre (`/scratch`, `/projappl`, home) is
+5. **CSC's AI agent policy binds this session.** Every command an agent runs
+   is the user's own responsibility under CSC's Terms of Use. CSC prefers the
+   agent on the user's own machine, driving Roihu through FirecREST (token in
+   an env var such as `FIRECREST_TOKEN`, referenced by name, never printed).
+   On Roihu, an agent session on a login node is allowed only supervised and
+   doing light work; the recommended way is the sandboxed `module load
+   roihu-agent-env` container. Whichever way you run, **look only at the
+   user's own data**: `squeue --me`, `ps -u $USER`, never bare `squeue`,
+   `sacct -a`, `who`, `top` or `ps aux` (other users' names, jobs and
+   processes must not reach the LLM provider). Don't read secrets (`~/.ssh`,
+   `rclone.conf`, tokens), and never start an MCP server, reverse tunnel or
+   similar that lets an externally hosted agent run commands on Roihu.
+   Details: `concepts.md` § "AI agents on Roihu".
+
+6. **Respect the file systems.** Lustre (`/scratch`, `/projappl`, home) is
    built for parallel I/O on large files and melts under small-file/metadata
    load — and it's shared, so abuse slows the whole machine. Hundreds of
    files: fine; thousands: pay attention; hundreds of thousands: don't.
@@ -106,7 +125,7 @@ cloud VMs `csc-pouta`; for containers-as-a-service `csc-rahti`.
    and remember scratch is auto-cleaned (files unused 180 days; 90 days for
    ≥ 5 TiB quotas) with no backups.
 
-6. **Right-size and verify.** Request only what the job uses (billing is
+7. **Right-size and verify.** Request only what the job uses (billing is
    `max(cores, memory)`-based on CPU partitions; full nodes bill fully even
    if undersubscribed; GPUs bill 200 BU/h each). Run `seff <jobid>` after
    completion and adjust. It's better to occasionally hit a limit and rerun
@@ -125,23 +144,27 @@ cloud VMs `csc-pouta`; for containers-as-a-service `csc-rahti`.
   `AssocMaxSubmitJobLimit` error)? Then pick the partition from the tables in
   `concepts.md` and adapt a template from `code-patterns.md`. Full CPU nodes:
   ntasks×cpus product = 384. GPUs: `--gres=gpu:gh200:N` (max 4/node), 72
-  cores + 217 GiB per GPU come with it. Start MPI with `srun`, never
+  cores + 212 GiB per GPU come with it; `gpumedium` is a single node,
+  multi-node GPU jobs need `gpularge`. Start MPI with `srun`, never
   `mpirun`.
 - **"Run this now / give me a shell on a compute node."** `sinteractive
-  --account <project>` (CPU) or the `gpuinteractive`/`gputest` route (GPU) —
-  from the matching login node. Web interface alternative at
-  `www.roihu.csc.fi` (Jupyter, VS Code, desktop; max 16 h).
+  --account <project>` (CPU; add `-g` for a GPU session, which then starts
+  with a fresh environment) or `gputest` via `srun`. Web interface
+  alternative at `www.roihu.csc.fi` (Jupyter, VS Code, desktop; max 16 h).
 - **"My job is slow / lots of small files."** Stage to `$TMPDIR` (20 GiB
   shared / 600 GiB full node / 150 GiB per GPU job), untar there, compute,
-  copy results back before the job ends. Patterns in `code-patterns.md`.
-- **"Move my data from Puhti/Mahti / upload data."** Direct `rsync -aP` (or
-  `tar | ssh` for many small files) between systems — not via Allas or your
-  laptop. Needs agent forwarding or a pull from Roihu. Deletion-capable
-  transfers (`rsync --delete`, `rclone sync`) are avoid-zone.
+  copy results back before the job ends. Need more: disaggregated NVMe on
+  any partition (`--bb`, path under `/sbf/`, ≤ 2 TB/job, billed). Patterns in
+  `code-patterns.md`.
+- **"Upload / transfer data."** `rsync -aP` (or `tar | ssh` for many small
+  files) straight from the source host. From another remote host: agent
+  forwarding or a pull from Roihu. Data put in Allas from Puhti/Mahti is
+  usually Swift-written; big objects then need care (see `concepts.md`). Deletion-capable transfers
+  (`rsync --delete`, `rclone sync`) are avoid-zone.
 - **"Install my software / Python env."** Into `/projappl`, from the
   correct login node. venv on top of a CSC module for Python; Tykky
   containers for conda; Spack for HPC codes (still work-in-progress
-  upstream). Module names changed from Puhti/Mahti (e.g. `pytorch` →
+  upstream). Old Puhti/Mahti module names may not exist (e.g. `pytorch` →
   `python-pytorch`).
 - **"What does it cost?"** CPU: `max(0.75 BU × cores, 0.375 BU × GiB)`/h
   (shared) or 288 BU/node-hour (full nodes); GPU: 200 BU/GPU-hour; hugemem:
@@ -158,18 +181,19 @@ Load the relevant file when you need detail:
   projects and disaggregated storage), Lustre mechanics and small-file
   thresholds, software environment (modules, compilers, CUDA cc90, conda
   policy, containers), usage policy and HPC etiquette (incl. the
-  development-vs-running stance), migration gotchas from Puhti/Mahti, and
+  development-vs-running stance), AI agent policy and `roihu-agent-env`,
+  FirecREST robot accounts, porting old Puhti/Mahti scripts and data, and
   known-preliminary items.
 - `references/code-patterns.md` — certificate helper and SSH setup, data
   transfer recipes, ready-to-adapt Slurm scripts (serial/OpenMP/MPI/hybrid/
-  full-node/GPU/array/dependency), interactive sessions, local-NVMe staging,
+  full-node/GPU/array/dependency), cross-architecture submission,
+  interactive sessions, local-NVMe and disaggregated staging,
   compiling for x86 and ARM+CUDA, Python/Tykky/Apptainer installs, Allas from
-  Roihu (S3 by default — unlike Puhti/Mahti), monitoring commands, and
+  Roihu (S3 by default), monitoring commands, and
   avoid-zone operations written as reviewable scripts.
 
 When advising on mechanics, prefer these notes over memory; if something here
 is silent on a detail, say so rather than inventing CSC-specific behaviour.
 Roihu is new and some features are explicitly preliminary (GPU slices,
-disaggregated storage on shared nodes, viz-node `$LOCAL_SCRATCH`, email
-notifications, robot accounts) — check `concepts.md` § "Preliminary" before
-promising them.
+viz-node `$LOCAL_SCRATCH`, email notifications, `roihu-agent-env`) — check
+`concepts.md` § "Preliminary" before promising them.

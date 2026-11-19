@@ -1,11 +1,11 @@
 # Roihu concepts — mechanics and CSC quirks
 
 Source of truth: https://docs.csc.fi (computing section, `systems-roihu`,
-`roihu-disk`, `running/*`, `connecting/*`, `usage-policy`, `lustre`,
-`hpc-billing`) and the CSC "efficient use" training material
+`disk`, `running/*`, `connecting/*`, `usage-policy`, `lustre`,
+`hpc-billing`, `ai-tools/*`) and the CSC "efficient use" training material
 (https://github.com/csc-training/csc-env-eff). Facts below were extracted
-2026-08; rates, quotas and preliminary features drift — re-verify anything
-budget- or deadline-critical against docs.csc.fi.
+2026-08 and refreshed 2026-11; rates, quotas and preliminary features
+drift — re-verify anything budget- or deadline-critical against docs.csc.fi.
 
 ## System anatomy: one machine, two architectures
 
@@ -24,9 +24,15 @@ budget- or deadline-critical against docs.csc.fi.
 - Same Lustre file systems are mounted on both sides — files are shared,
   binaries are not. **Software (including Python envs and containers with
   native code) must be built and run on the same architecture**, and jobs
-  must be submitted from the matching login node: the interactive/batch
-  environment inherits the login node's modules, and cross-arch submissions
-  "may fail unpredictably" (docs' words).
+  are normally submitted from the matching login node: Slurm's default
+  `--export=ALL` carries `PATH`, `LD_LIBRARY_PATH` and the Lmod state into
+  the job, which then fails or silently runs wrong-architecture software.
+  Crossing deliberately is supported with CSC's recipe (restrict `--export`
+  to `HOME`/`TERM`, start `/bin/bash --login`, set
+  `CSC_ENV_INIT_NON_INTERACTIVE=yes` and, inside batch scripts,
+  `SLURM_EXPORT_ENV=ALL`); see `code-patterns.md`. `sinteractive -g` on
+  `roihu-cpu` starts a GPU session with a fresh login environment (reload
+  modules there).
 - Network: InfiniBand NDR — 1× 200 Gb/s per CPU node, 4× 200 Gb/s (one per
   GPU) per GPU node. OS: RHEL9.
 - Sizing: 186 624 x86 cores; 528 GPUs; ~34 PFlop/s aggregate HPL.
@@ -72,12 +78,24 @@ Other access paths:
   Max interactive job length 16 h; partitions exposed: `interactive`,
   `small`, `test`, `gputest` (+ `vizinteractive` for visualization).
 - **FirecREST v2 REST API** at `https://api.roihu.csc.fi` (subsystems `cpu`
-  and `gpu`); personal JWT tokens from MyCSC, 24 h validity. Robot accounts
-  not yet supported (expected Q3 2026).
+  and `gpu`); personal JWT tokens from MyCSC, 24 h validity, for personal
+  use only.
+- **Robot accounts** (machine-to-machine, for pipelines and integrations)
+  use FirecREST only (no SSH login except in exceptional cases). Only the
+  project manager or a vice-PM can request one, by email to
+  servicedesk@csc.fi with the project, service, mobile number (password
+  comes by SMS), purpose, and a description of how the Terms of Use and
+  CSC's robot-account policy are followed. Token: OAuth 2.0 client
+  credentials at `https://user-auth.csc.fi/idp/profile/oidc/token`
+  (client ID/secret = robot username/password, scope `openid`). Policy
+  essentials: never a shared account and never personal credentials in it;
+  secrets kept out of code, logs, images and chat; non-members must not be
+  able to run anything through it, and external input is data, never
+  commands. It can do anything a project member can, BUs included.
 - **No direct SSH to compute nodes** (not yet configured). To reach a node
   where your job runs: `srun --jobid=<jobid> --overlap --pty bash`.
-- `screen` is not available on Roihu; use `tmux` for long login-node
-  transfers.
+- `screen` is not installed on Roihu (the FAQ's "screen or tmux" is wrong);
+  use `tmux` for long login-node transfers.
 
 ## Slurm partitions
 
@@ -102,13 +120,13 @@ core; **G** = CPU and memory fixed per requested GPU.
 
 | Partition | Type | Time limit | Nodes | GPUs | Memory | Notes |
 |-----------|------|-----------|-------|------|--------|-------|
-| `gputest`   | G | 15 min | 1–2  | 1–4/node | 217 GiB/GPU | high priority; smoke tests |
-| `gpumedium` | G | 36 h   | 1–4  | 1–4/job  | 217 GiB/GPU | |
-| `gpularge`  | G | 36 h   | 1–10 | min 4, 4/node | 217 GiB/GPU | requires scalability test + GPU-utilization evidence |
-| `gpuinteractive` | G | 12 h | 1 | GPU slices (TBA) | TBA | slices (1/7 GH200, 12 GiB) **not yet configured** — currently gives full GPUs |
+| `gputest`   | G | 15 min | 1–2  | 1–4/node | 212 GiB/GPU | high priority; smoke tests |
+| `gpumedium` | G | 36 h   | 1    | 1–4/job  | 212 GiB/GPU | single node only |
+| `gpularge`  | G | 36 h   | 1–10 | min 4, 4/node | 212 GiB/GPU | requires scalability test + GPU-utilization evidence |
+| `gpuinteractive` | G | 12 h | 1 | GPU slices (TBA) | TBA | slices (1/7 GH200, 12 GiB) **not yet configured**; currently gives a full GPU, 72 cores, 212 GiB |
 
-Each reserved GH200 GPU brings up to **72 ARM cores** and **217 GiB memory**
-(95 GiB HBM3 + 122 GiB LPDDR5) — request the cores explicitly
+Each reserved GH200 GPU brings up to **72 ARM cores** and **212 GiB memory**
+(95 GiB HBM3 + 117 GiB LPDDR5) — request the cores explicitly
 (`--cpus-per-task`), but they don't bill separately. `--gres=gpu:gh200:N` is
 per node, max 4.
 
@@ -151,11 +169,13 @@ on **actual runtime** but on **all requested resources**.
   (+ `0.02 BU/GiB·h` for reserved disaggregated storage).
   Example: 4 cores + 16 GiB × 2 h → `max(3, 6) × 2 = 12 BU` — memory can
   dominate.
-- **Full-node CPU** (`medium`, `large`): `288 BU per node-hour`.
+- **Full-node CPU** (`medium`, `large`): `288 BU per node-hour`
+  (+ disaggregated storage).
 - **Hugemem**: `max(12 BU × cores, 0.25 BU × mem-GiB) per hour`
   (+ 0.02 BU/GiB·h for `--gres=nvme` local scratch).
 - **GPU** (all GPU/viz partitions): `200 BU per GPU-hour` — cores and memory
-  included. Rule of thumb: one Roihu GPU-hour ≈ 270 CPU-core-hours in BU;
+  included (+ disaggregated storage). Rule of thumb: one Roihu GPU-hour ≈
+  270 CPU-core-hours in BU;
   a job should be clearly GPU-accelerated to justify it (compare with `seff`;
   1 CPU BU and 1 GPU BU cost the same).
 - **Storage BU**: scratch `6 BU/TiB·h`; home and projappl `10 BU/TiB·h`;
@@ -198,19 +218,24 @@ on **actual runtime** but on **all requested resources**.
   cleaned frequently.
 - **Compute nodes, automatic `$TMPDIR`** (free, no reservation): 20 GiB on
   shared-node (R) jobs, 600 GiB on full-node (N), 150 GiB per-GPU-job (G),
-  578 GiB on XL, 14 TiB on viz. ~5000/1400 MB/s R/W on M/L/GPU nodes.
+  578 GiB on XL, 13.3 TiB on viz. ~5000/1400 MB/s R/W on M/L/GPU nodes.
   Wiped when the job ends —
   copy results out *inside* the job script.
   On M/L/GPU nodes this is meant for temp files, not sustained
   high-performance I/O; XL/V nodes have the faster (6700/4000 MB/s) drives.
 - **Reserved `$LOCAL_SCRATCH`** — XL (and later viz) nodes only:
   `--gres=nvme:<GB>` up to 13000; bills 0.02 BU/GiB·h.
-- **Disaggregated storage** (network-attached NVMe presented as local; pool
-  307.2 TB): `#SBATCH --bb="#BB_LUA SBF storagesize=<N>G path=/run/sbb/$USER"`.
-  **Full-node jobs only** for now (`medium`/`large`, or `--exclusive` on GPU
-  partitions — which bills the whole node); improper requests die as
-  `CANCELLED by 350` with no output. Multinode steps must be launched with
-  `srun` to see the mount. Shared-node support expected Q3 2026.
+- **Disaggregated storage** (network-attached NVMe presented as local;
+  shared pool of ~180 TB usable): `#SBATCH --bb="#BB_LUA SBF
+  storagesize=<N>G path=/sbf/data"`. Available on **all partitions**,
+  shared-node jobs included; the `path` **must start with `/sbf/`** (each
+  job gets a private mount, so jobs on one node can reuse the same path).
+  No enforced size limit, but CSC asks for **≤ 2 TB per job** and only what
+  is needed; large requests may wait for pool capacity. Bills 0.02 BU/GiB·h
+  on every partition. `srun`/`--bbf <file>` take the same request;
+  `sinteractive -d <N>G` (≤ 2048 GiB) mounts it at `/sbf/data`. Multinode
+  steps must be launched with `srun` to see the mount; copy data out inside
+  the job.
 
 ## Lustre etiquette (why and thresholds)
 
@@ -245,11 +270,13 @@ stat) are the bottleneck**, and the file system is shared by all users:
 - Defaults — CPU side: `gcc/15.2.0`, `ucx`, `openmpi/5.0.10`,
   `openblas`, `StdEnv`. GPU side: `gcc/14.3.0`, `cuda/12.9.1`,
   `openmpi/5.0.10`, `openblas`, `StdEnv`.
-- **Compilers, CPU side**: GNU 15.2 (default) and AMD AOCC 5.0
+- **Compilers, CPU side**: GNU 15.2 (default) and AMD AOCC 5.1
   (`clang`/`flang`); MPI wrappers `mpicc`/`mpicxx`/`mpif90` follow the loaded
   suite. Optimization: `-O2/-O3 -march=znver5`.
-- **Compilers, GPU side**: GNU + CUDA (12.9 or 13.1) or NVIDIA HPC SDK
-  (`module purge; module load nvhpc/26.3` — bundles CUDA/MPI/BLAS). CUDA
+- **Compilers, GPU side**: GNU + CUDA (`gcc/14.3.0 cuda/12.9.1`, default
+  and recommended for CUDA; or `gcc/15.2.0 cuda/13.0.2`) or NVIDIA HPC SDK
+  (`module purge; module load nvhpc/26.3`, which bundles its own CUDA 13.1
+  plus MPI/BLAS; there is no standalone `cuda/13.1` module). CUDA
   target: compute capability 9.0 — `-gencode arch=compute_90,code=sm_90`
   (portable) or `compute_90a/sm_90a` (Hopper-only, faster). OpenMP offload
   `-mp=gpu -gpu=cc90`, OpenACC `-acc=gpu`, stdpar `-stdpar=gpu` (nvc++).
@@ -257,7 +284,7 @@ stat) are the bottleneck**, and the file system is shared by all users:
 - Compile on the **login-node local disk** (`$TMPDIR`), serially or in an
   interactive session (no `make -j` on login nodes); move artifacts to
   `/projappl` afterwards.
-- **Everything from Puhti/Mahti most likely needs recompiling**; some module
+- **Binaries built on Puhti/Mahti most likely need recompiling**; some module
   names changed (`pytorch` → `python-pytorch`, `geoconda` → `python-geo`);
   some commercial ARM-less software (Desmond, CryoSPARC) won't run on the
   GPU side.
@@ -279,7 +306,7 @@ stat) are the bottleneck**, and the file system is shared by all users:
 ## Allas from Roihu
 
 `module load allas`, then `allas-conf` — which on Roihu configures an **S3
-connection by default** (Puhti/Mahti default to Swift). S3 keys are
+connection by default** (Puhti/Mahti defaulted to Swift). S3 keys are
 persistent (stored in aws/s3cmd/rclone configs in home — no re-auth every
 session); rclone remote is `s3allas:`. Swift is still available with
 `allas-conf --swift` (8 h token; a-commands then need `--swift`), and Lumi-O
@@ -303,11 +330,8 @@ mechanics and safety rules (uploads are create-or-replace!).
   code. Remote VS Code over SSH is "here be dragons" per CSC — connection
   issues are unsupported, and **running computations via remote VS Code on
   HPC is explicitly not supported**; the web-interface VS Code/Jupyter/
-  RStudio apps are the supported in-situ editors. The same logic applies to
-  AI coding agents: not banned, but an agent session on a login node is
-  subject to the 1-core/minutes/1-GiB rule like any process — keep agent
-  activity to editing, job management and light glue, run real work through
-  Slurm, and prefer doing iterative development off-machine, syncing code in.
+  RStudio apps are the supported in-situ editors. AI agents have their own
+  policy, below.
 - **Scheduler hygiene**: fair-share priority (heavy recent use lowers it);
   don't poll `squeue`/`sacct` in loops or `watch`; `sacct` queries over long
   ranges load the accounting DB (3-month max; redirect output to a file).
@@ -323,27 +347,91 @@ mechanics and safety rules (uploads are create-or-replace!).
   small trial run; check `seff <jobid>`; scale up. Occasionally getting
   killed for a too-tight request and rerunning beats always over-requesting.
 
-## Migration from Puhti/Mahti — gotchas checklist
+## AI agents on Roihu (CSC policy)
 
-- Puhti compute stopped 31 Jul 2026; Mahti stops 31 Aug 2026; both storages
-  retire ~15 Oct 2026 (unsupported Sep–Oct — move data by end of Aug).
-- Transfer **directly** with `rsync -aP`/`tar|ssh` between systems (not via
-  Allas — capacity-constrained; not via laptop). < 1000 files or > 1 MB
-  average size for plain rsync; otherwise tar in flight.
-- Recompile everything; rewrite `--gres=nvme` → automatic `$TMPDIR`; check
-  renamed modules; GPU containers/envs must be rebuilt for ARM.
+CSC's usage policy has a formal section on agentic tools (Claude Code,
+Codex, OpenCode, …). The user is responsible for every command the agent
+runs, under their own account and the General Terms of Use. Rules:
+
+1. Use up-to-date csc-skills (this bundle).
+2. Keep secrets out of the agent's reach: `~/.ssh`, Allas `rclone.conf`,
+   tokens. CSC recommends running the agent in an Apptainer container that
+   bind-mounts only what is needed (e.g. the scratch directory).
+3. Be deliberate about which tools run without confirmation; the more
+   isolated the sandbox, the more can be auto-approved.
+4. **Prefer running the agent on the user's own computer**, managing jobs
+   through FirecREST (token in an env var such as `FIRECREST_TOKEN`,
+   referred to by name only, never pasted into a prompt or printed) or SSH.
+5. On a login node, an agent's interactive session is allowed as an
+   exception to the login-node rules **only while supervised and only doing
+   light work**; heavy work goes to batch or interactive jobs.
+6. Don't overload Lustre or Slurm: temp files in `$TMPDIR`; no tight
+   `squeue`/`sacct` polling, no recursive `find`/`grep` over big Lustre
+   trees, no bursts of test jobs.
+7. Never hand CSC credentials (password, SSH keys, FirecREST tokens) to an
+   agent hosted on a third-party service (web chatbots, cloud IDEs). An agent
+   on the user's own computer, where their keys already live, is fine.
+8. Never open Roihu to an externally hosted agent: no MCP server, reverse
+   tunnel or similar on Roihu that lets it execute commands.
+9. Expose only the user's own data: `squeue --me`, `ps -u $USER`; not bare
+   `squeue`, `sacct -a`, `who`, `top`, `ps aux`.
+
+**`roihu-agent-env`** (experimental) is CSC's supported container for this:
+
+```bash
+cd /scratch/<project>/$USER/myproj    # the agent sees this dir + subdirs
+module load roihu-agent-env
+claude      # or: opencode, codex
+claude --roihu-bind /path/a,/path/b   # extra dirs; --roihu-ro-bind read-only
+```
+
+- `$HOME` is not visible by default; read-only tools are pre-approved,
+  writes ask. Config lives in non-standard places: Claude Code in
+  `$HOME/roihu-claude/settings.json` (skills in `$HOME/roihu-claude/skills`),
+  Codex in `$HOME/roihu-codex/config.toml` (skills in
+  `$HOME/roihu-codex/skills`), OpenCode in `~/.config/opencode/opencode.json`
+  (skills in `$HOME/.agents/skills`). A `.claude/skills` dir in the launch
+  directory works for Claude Code and OpenCode.
+- **Slurm commands don't work directly inside the container**; the bundled
+  Slurm MCP server is the only route (`my_jobs` = `squeue --me`,
+  `job_history`, `sinfo`, `batch_script`, `slurm_config`, `reservations`;
+  `launch_job` = `sbatch` and `cancel_job` = `scancel` ask every time). It
+  caches results to spare the Slurm database.
+- Also bundled: the CSC-docs MCP server (public, unauthenticated
+  `search_csc_docs` over the user guide) and CSC skills `job-efficiency`,
+  `software-environments`, `batch-scripts`.
+- Model provider: OpenCode defaults to OpenCode Zen (third-party; prompts
+  and files read are sent there). CSC's Aitta works only for OpenCode
+  (`AITTA_KEY`; currently LUMI-project users only). Claude Code and Codex
+  send data to Anthropic/OpenAI under the user's own account terms; flag
+  this before the agent reads confidential material.
+
+## Old Puhti/Mahti scripts and data
+
+Puhti and Mahti were permanently retired on 15 Oct 2026 (compute stopped
+31 Jul / 31 Aug 2026); their storage is gone, so nothing can be copied from
+them any more. What still matters is porting leftovers:
+
+- Job scripts: rewrite `--gres=nvme` → automatic `$TMPDIR` (or
+  disaggregated storage); full nodes are 384 cores; `--account` is mandatory;
+  check renamed modules; recompile binaries; rebuild GPU envs/containers for
+  ARM.
 - Quota extensions did **not** carry over; Roihu defaults are small.
-- Ownership: transferred files belong to the transferring user — each member
-  moves their own data.
+- Data uploaded to Allas from Puhti/Mahti was written **via Swift** by
+  default. Objects > 5 GB then fail over Roihu's default S3 with
+  `corrupted on transfer: md5 hashes differ`: use `a-get` or `rclone` with
+  `--ignore-checksum`, or `allas-conf --swift` and `a-get --swift` /
+  rclone remote `allas:`.
 
 ## Preliminary / TBA (do not promise these)
 
 - **GPU slices** (`gpuinteractive` MIGs): not configured — full GPUs given.
-- **Disaggregated storage on shared nodes**: full-node only until ~Q3 2026.
 - **`$LOCAL_SCRATCH` on visualization nodes**: not implemented (use
   `$TMPDIR`).
 - **Email notifications** (`--mail-type`): inactive.
-- **FirecREST robot accounts**: expected Q3 2026.
+- **`roihu-agent-env`** and the CSC-docs MCP server: experimental, may
+  change without notice. A FirecREST MCP server is in preparation, not
+  available.
 - **Lustre compression**: announced, not yet supported.
 - **Sensitive-data (SD) workflows on Roihu**: pilot autumn 2026, GA possibly
   early 2027.

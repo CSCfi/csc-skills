@@ -30,9 +30,9 @@ Claude Code, Codex, GitHub Copilot CLI, and compatible agent harnesses.
   certificates via MyCSC or the certificate helper tool), data-transfer and
   software-install recipes; advises on the mechanics (the x86/ARM
   architecture split, partitions and billing units, disk areas and quotas,
-  Lustre vs node-local NVMe, login-node policy and HPC etiquette). Runs
-  read-only inspection and submits jobs only with cost disclosure; does not
-  delete data or cancel/modify existing jobs on your behalf.
+  Lustre vs node-local NVMe, login-node and AI agent policy, HPC etiquette).
+  Runs read-only inspection and submits jobs only with cost disclosure; does
+  not delete data or cancel/modify existing jobs on your behalf.
 
 - **csc-rahti** — use [Rahti](https://docs.csc.fi/cloud/rahti/), CSC's container
   cloud (OpenShift/OKD, a Kubernetes-based PaaS). Generates manifests and `oc`
